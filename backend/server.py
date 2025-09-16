@@ -10,22 +10,15 @@ from typing import List, Optional, Dict, Any
 import uuid
 from datetime import datetime, timezone
 import base64
-#from emergentintegrations.llm.chat import LlmChat, UserMessage
-#from emergentintegrations.llm.openai.image_generation import OpenAIImageGeneration
+from contextlib import asynccontextmanager
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
 # MongoDB connection
-mongo_url = os.environ['MONGO_URL']
+mongo_url = os.environ.get('MONGO_URL', 'mongodb://localhost:27017')
 client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
-
-# Create the main app without a prefix
-app = FastAPI()
-
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+db = client[os.environ.get('DB_NAME', 'jharkhand_tourism')]
 
 # Helper functions for datetime serialization
 def prepare_for_mongo(data):
@@ -159,27 +152,31 @@ class SearchQuery(BaseModel):
     query: str
     category: Optional[str] = None
 
-# Initialize LLM Chat
-def get_llm_chat(session_id: str):
-    api_key = os.environ.get('EMERGENT_LLM_KEY')
-    if not api_key:
-        raise HTTPException(status_code=500, detail="LLM API key not configured")
+# Simple AI response generator (replaces LLM dependency)
+def generate_ai_response(message: str, context: str = "tourism") -> str:
+    """Simple rule-based response generator for tourism queries"""
+    message_lower = message.lower()
     
-    return LlmChat(
-        api_key=api_key,
-        session_id=session_id,
-        system_message="""You are Jharkhand Tourism Assistant, an expert guide for eco-tourism and cultural tourism in Jharkhand, India. 
-        
-        You have deep knowledge about:
-        - Natural attractions: waterfalls (Hundru, Dassam, Jonha), forests, wildlife sanctuaries
-        - Cultural heritage: tribal traditions, festivals (Karma, Sarhul), handicrafts, folk art
-        - Adventure activities: trekking, rock climbing, wildlife photography
-        - Local communities: tribal villages, artisan workshops, homestays
-        - Sustainable tourism practices and eco-friendly travel tips
-        
-        Always provide helpful, accurate information about Jharkhand tourism. Suggest specific places, activities, and experiences. 
-        Be enthusiastic about promoting responsible and sustainable tourism that benefits local communities."""
-    ).with_model("anthropic", "claude-3-7-sonnet-20250219")
+    if any(word in message_lower for word in ['waterfall', 'hundru', 'dassam', 'jonha']):
+        return "Jharkhand is famous for its spectacular waterfalls! Hundru Falls (98m), Dassam Falls, and Jonha Falls are must-visit destinations. The best time to visit is during monsoon (July-September) when the water flow is at its peak. Don't forget to carry waterproof gear and follow eco-friendly practices."
+    
+    elif any(word in message_lower for word in ['wildlife', 'tiger', 'elephant', 'betla']):
+        return "Betla National Park is Jharkhand's premier wildlife destination! It's home to tigers, elephants, leopards, and over 200 bird species. The best time to visit is November to April. Book a safari in advance and maintain silence during wildlife viewing. The park also has ancient Palamu Fort ruins."
+    
+    elif any(word in message_lower for word in ['tribal', 'culture', 'festival', 'karma', 'sarhul']):
+        return "Jharkhand's tribal culture is incredibly rich! Major festivals include Karma (August) celebrating nature and harvest, and Sarhul (March) marking the new year. Visit tribal villages to see traditional Sohrai and Khovar wall paintings, learn pottery making, and experience authentic folk music and dance."
+    
+    elif any(word in message_lower for word in ['itinerary', 'plan', 'trip', 'days']):
+        return "I'd be happy to help plan your Jharkhand trip! A typical 3-4 day itinerary could include: Day 1-2: Ranchi (Hundru Falls, Tribal Museum), Day 3: Betla National Park safari, Day 4: Local village visits and handicraft shopping. What's your budget range and main interests?"
+    
+    elif any(word in message_lower for word in ['eco', 'sustainable', 'green']):
+        return "Jharkhand promotes sustainable eco-tourism! Stay in eco-lodges, use local transport, support tribal artisans, and follow the 'Leave No Trace' principle. Many homestays offer authentic experiences while supporting local communities. Always respect wildlife and cultural sites."
+    
+    elif any(word in message_lower for word in ['food', 'eat', 'cuisine']):
+        return "Jharkhand offers delicious tribal and regional cuisine! Try traditional dishes like Dhuska (rice flour fritters), Handia (rice beer), Bamboo shoot curry, and various millet-based preparations. Many restaurants serve authentic tribal food with locally sourced ingredients."
+    
+    else:
+        return "Welcome to Jharkhand Eco-Tourism! I can help you with information about waterfalls, wildlife sanctuaries, tribal culture, festivals, eco-friendly travel tips, and itinerary planning. What would you like to know more about?"
 
 # Seed data
 SAMPLE_DESTINATIONS = [
@@ -202,7 +199,7 @@ SAMPLE_DESTINATIONS = [
         "description": "Rich wildlife sanctuary famous for tigers, elephants, and diverse flora",
         "location": "Palamu",
         "category": "eco",
-        "images": ["https://images.unsplash.com/photo-1549366021-9f761d040942"],
+        "images": ["https://images.unsplash.com/photo-1441974231531-c6227db76b6e"],
         "latitude": 23.9167,
         "longitude": 84.1833,
         "best_time_to_visit": "November to April",
@@ -298,6 +295,29 @@ SAMPLE_GUIDES = [
     }
 ]
 
+# Lifespan event handler
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    yield
+    # Shutdown
+    client.close()
+
+# Create the main app with lifespan
+app = FastAPI(lifespan=lifespan)
+
+# Add CORS middleware BEFORE creating the router
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3001"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+# Create a router with the /api prefix
+api_router = APIRouter(prefix="/api")
+
 # Routes
 @api_router.get("/")
 async def root():
@@ -306,9 +326,9 @@ async def root():
 # Destinations Routes
 @api_router.post("/destinations", response_model=Destination)
 async def create_destination(destination: DestinationCreate):
-    dest_dict = prepare_for_mongo(destination.dict())
+    dest_dict = prepare_for_mongo(destination.model_dump())
     dest_obj = Destination(**dest_dict)
-    await db.destinations.insert_one(prepare_for_mongo(dest_obj.dict()))
+    await db.destinations.insert_one(prepare_for_mongo(dest_obj.model_dump()))
     return dest_obj
 
 @api_router.get("/destinations", response_model=List[Destination])
@@ -331,47 +351,69 @@ async def get_destination(destination_id: str):
 @api_router.post("/itinerary/generate", response_model=Itinerary)
 async def generate_itinerary(request: ItineraryRequest):
     try:
-        chat = get_llm_chat(f"itinerary_{request.user_name}")
+        # Generate itinerary based on user preferences
+        destinations = []
+        activities = []
+        accommodation = []
+        transport = []
         
-        prompt = f"""Generate a detailed {request.days}-day itinerary for Jharkhand tourism.
+        # Basic itinerary generation based on interests
+        if "Eco-tourism" in request.interests or "Waterfalls" in request.interests:
+            destinations.extend(["Hundru Falls", "Jonha Falls", "Dassam Falls"])
+            activities.extend(["Waterfall trekking", "Nature photography", "Bird watching"])
         
-        User Details:
-        - Name: {request.user_name}
-        - Days: {request.days}
-        - Interests: {', '.join(request.interests)}
-        - Budget: {request.budget}
-        - Special Requirements: {request.special_requirements or 'None'}
+        if "Wildlife" in request.interests:
+            destinations.extend(["Betla National Park", "Palamu Tiger Reserve"])
+            activities.extend(["Wildlife safari", "Bird watching", "Nature walks"])
         
-        Please provide:
-        1. List of destinations to visit (specific names)
-        2. Daily activities
-        3. Accommodation suggestions
-        4. Transportation recommendations
-        5. Cost estimates
+        if "Cultural Heritage" in request.interests or "Tribal Villages" in request.interests:
+            destinations.extend(["Tribal Museum Ranchi", "Tribal Villages", "Artisan Workshops"])
+            activities.extend(["Cultural tours", "Handicraft workshops", "Traditional dance shows"])
         
-        Focus on eco-tourism and cultural experiences. Include tribal villages, waterfalls, wildlife sanctuaries, and cultural sites.
-        Format the response as a practical, day-wise itinerary."""
+        if "Adventure Sports" in request.interests:
+            destinations.extend(["Netarhat", "Patratu Valley"])
+            activities.extend(["Rock climbing", "Trekking", "Camping"])
         
-        user_message = UserMessage(text=prompt)
-        response = await chat.send_message(user_message)
+        # Default destinations if none selected
+        if not destinations:
+            destinations = ["Hundru Falls", "Betla National Park", "Tribal Museum Ranchi"]
+            activities = ["Waterfall trekking", "Wildlife safari", "Cultural tour"]
         
-        # Parse AI response to create structured itinerary
+        # Accommodation suggestions based on budget
+        if "Budget" in request.budget:
+            accommodation = ["Eco-lodge", "Budget hotel", "Homestay"]
+            transport = ["Government bus", "Shared taxi", "Local transport"]
+        elif "Premium" in request.budget:
+            accommodation = ["Luxury resort", "Eco-lodge", "Boutique hotel"]
+            transport = ["Private vehicle", "Chauffeur service", "Helicopter tours"]
+        else:  # Medium budget
+            accommodation = ["Eco-lodge", "Tribal homestay", "Mid-range hotel"]
+            transport = ["Local taxi", "Private vehicle", "Government bus"]
+        
+        # Cost estimation
+        cost_estimate = f"₹{request.days * 2000}-{request.days * 5000} per person"
+        if "Premium" in request.budget:
+            cost_estimate = f"₹{request.days * 5000}-{request.days * 15000} per person"
+        elif "Budget" in request.budget:
+            cost_estimate = f"₹{request.days * 1000}-{request.days * 3000} per person"
+        
         itinerary = Itinerary(
             user_name=request.user_name,
             days=request.days,
             interests=request.interests,
             budget=request.budget,
-            destinations=["Hundru Falls", "Betla National Park", "Tribal Museum"],  # Would parse from AI response
-            activities=["Waterfall trekking", "Wildlife safari", "Cultural tour"],
-            accommodation_suggestions=["Eco-lodge", "Tribal homestay", "Budget hotel"],
-            transport_suggestions=["Local taxi", "Government bus", "Private vehicle"],
-            total_cost_estimate=request.budget
+            destinations=destinations[:5],  # Limit to 5 destinations
+            activities=activities[:6],  # Limit to 6 activities
+            accommodation_suggestions=accommodation[:3],
+            transport_suggestions=transport[:3],
+            total_cost_estimate=cost_estimate
         )
         
-        await db.itineraries.insert_one(prepare_for_mongo(itinerary.dict()))
+        await db.itineraries.insert_one(prepare_for_mongo(itinerary.model_dump()))
         return itinerary
         
     except Exception as e:
+        print(f"Error generating itinerary: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to generate itinerary: {str(e)}")
 
 @api_router.get("/itineraries", response_model=List[Itinerary])
@@ -382,9 +424,9 @@ async def get_itineraries():
 # Local Guides Routes
 @api_router.post("/guides", response_model=LocalGuide)
 async def create_guide(guide: LocalGuideCreate):
-    guide_dict = prepare_for_mongo(guide.dict())
+    guide_dict = prepare_for_mongo(guide.model_dump())
     guide_obj = LocalGuide(**guide_dict)
-    await db.guides.insert_one(prepare_for_mongo(guide_obj.dict()))
+    await db.guides.insert_one(prepare_for_mongo(guide_obj.model_dump()))
     return guide_obj
 
 @api_router.get("/guides", response_model=List[LocalGuide])
@@ -401,9 +443,9 @@ async def get_guides(location: Optional[str] = None, specialization: Optional[st
 # Events Routes
 @api_router.post("/events", response_model=Event)
 async def create_event(event: EventCreate):
-    event_dict = prepare_for_mongo(event.dict())
+    event_dict = prepare_for_mongo(event.model_dump())
     event_obj = Event(**event_dict)
-    await db.events.insert_one(prepare_for_mongo(event_obj.dict()))
+    await db.events.insert_one(prepare_for_mongo(event_obj.model_dump()))
     return event_obj
 
 @api_router.get("/events", response_model=List[Event])
@@ -419,22 +461,17 @@ async def get_events(category: Optional[str] = None):
 @api_router.post("/chat", response_model=Dict[str, Any])
 async def chat_with_assistant(request: ChatRequest):
     try:
-        chat = get_llm_chat(request.session_id)
+        # Generate AI response using simple rule-based system
+        response = generate_ai_response(request.message)
         
-        # Store user message
+        # Store user message and response
         user_msg = ChatMessage(
             session_id=request.session_id,
             user_message=request.message,
-            bot_response=""
+            bot_response=response
         )
         
-        user_message = UserMessage(text=request.message)
-        response = await chat.send_message(user_message)
-        
-        # Update with bot response
-        user_msg.bot_response = response
-        
-        await db.chat_messages.insert_one(prepare_for_mongo(user_msg.dict()))
+        await db.chat_messages.insert_one(prepare_for_mongo(user_msg.model_dump()))
         
         return {
             "response": response,
@@ -442,6 +479,7 @@ async def chat_with_assistant(request: ChatRequest):
         }
         
     except Exception as e:
+        print(f"Chat error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Chat failed: {str(e)}")
 
 @api_router.get("/chat/history/{session_id}")
@@ -509,33 +547,26 @@ async def seed_sample_data():
         # Insert sample destinations
         for dest_data in SAMPLE_DESTINATIONS:
             dest = Destination(**dest_data)
-            await db.destinations.insert_one(prepare_for_mongo(dest.dict()))
+            await db.destinations.insert_one(prepare_for_mongo(dest.model_dump()))
         
         # Insert sample events
         for event_data in SAMPLE_EVENTS:
             event = Event(**event_data)
-            await db.events.insert_one(prepare_for_mongo(event.dict()))
+            await db.events.insert_one(prepare_for_mongo(event.model_dump()))
         
         # Insert sample guides
         for guide_data in SAMPLE_GUIDES:
             guide = LocalGuide(**guide_data)
-            await db.guides.insert_one(prepare_for_mongo(guide.dict()))
+            await db.guides.insert_one(prepare_for_mongo(guide.model_dump()))
         
         return {"message": "Sample data seeded successfully"}
     
     except Exception as e:
+        print(f"Seed data error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to seed data: {str(e)}")
 
 # Include the router in the main app
 app.include_router(api_router)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 # Configure logging
 logging.basicConfig(
@@ -544,6 +575,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)

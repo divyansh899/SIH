@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import './App.css';
 import axios from 'axios';
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "http://localhost:8000";
 const API = `${BACKEND_URL}/api`;
 
 // Navigation Component
@@ -185,7 +185,7 @@ const HomePage = ({ setCurrentPage }) => {
             
             <div className="relative group overflow-hidden rounded-xl shadow-lg">
               <img 
-                src="https://images.unsplash.com/photo-1549366021-9f761d040942"
+                src="https://images.unsplash.com/photo-1441974231531-c6227db76b6e"
                 alt="Betla National Park"
                 className="w-full h-64 object-cover group-hover:scale-110 transition duration-500"
               />
@@ -1199,7 +1199,6 @@ function App() {
       />
       
       {renderPage()}
-      
       <ChatBot isOpen={isChatOpen} setIsOpen={setIsChatOpen} />
       
       {/* Footer */}
